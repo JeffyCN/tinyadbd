@@ -1,0 +1,10 @@
+option('nolibc', type : 'boolean', value : true,
+       description : 'Build standalone static binary without libc using direct Linux syscalls')
+option('static', type : 'boolean', value : false,
+       description : 'Link statically when building with libc')
+option('tcp', type : 'boolean', value : true,
+       description : 'Enable TCP network transport (ADBD_PORT / ADB_TCP_PORT / -p)')
+option('auth_password', type : 'boolean', value : true,
+       description : 'Enable password authentication (ADB_SECURE / ADBD_AUTH_COMMAND)')
+option('auth_rsa', type : 'boolean', value : true,
+       description : 'Enable RSA-2048 public-key authentication (/adb_keys)')
