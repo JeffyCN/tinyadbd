@@ -54,6 +54,26 @@ static void sync_send_okay(struct sync_state *sy)
 	(void)sync_out_append(sy, &h, sizeof(h));
 }
 
+/* Report a failed SEND with the recorded errno so the host can tell why */
+static void sync_send_write_fail(struct sync_state *sy)
+{
+	if (sy->write_errno == 0) {
+		sync_send_fail(sy, "write failed");
+		return;
+	}
+	if (sy->write_errno == ENOSPC) {
+		sync_send_fail(sy, "write failed: no space");
+		return;
+	}
+	char num[16];
+	size_t nlen = ta_u32_to_str((uint32_t)sy->write_errno, num);
+	static const char pfx[] = "write failed: errno=";
+	char msg[sizeof(pfx) - 1 + sizeof(num)];
+	memcpy(msg, pfx, sizeof(pfx) - 1);
+	memcpy(msg + sizeof(pfx) - 1, num, nlen + 1);
+	sync_send_fail(sy, msg);
+}
+
 static void mkdir_parents(const char *path)
 {
 	char tmp[1025];
@@ -381,9 +401,7 @@ void svc_sync_on_wrte(struct adb_daemon *d, struct adb_stream *s,
 				if (ok)
 					sync_send_okay(sy);
 				else
-					sync_send_fail(sy, sy->write_errno == ENOSPC ?
-						"write failed: no space" :
-						"write failed");
+					sync_send_write_fail(sy);
 				sy->phase = SYNC_IDLE;
 				sync_pump_out(d, s);
 			} else {
