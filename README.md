@@ -14,7 +14,8 @@ binary of roughly 17 KB stripped (aarch64, nolibc build).
 
 - **ADB protocol**: CNXN/AUTH/OPEN/OKAY/WRTE/CLSE handling; protocol v1
   (0x01000000, per-packet checksums, legacy clients) and v2 (0x01000001,
-  checksum-free); 256 KiB maximum payload.
+  checksum-free). The payload limit is 1 MiB over USB and 256 KiB over TCP,
+  subject to the size negotiated with the peer.
 - **Services**:
   - `shell:` / `shell,v2:` - shell v1 and shell v2 (separated stdout/stderr
     streams, exit codes, window-size control), PTY support
@@ -26,7 +27,8 @@ binary of roughly 17 KB stripped (aarch64, nolibc build).
 - **Transports**:
   - USB FunctionFS (`/dev/usb-ffs/adb/ep{0,1,2}`): full-/high-/super-speed
     endpoint descriptors are built in; a dedicated reader child process
-    bridges blocking ep1 reads into a pipe.
+    bridges ep1 reads into a pipe. It queues up to sixteen 16 KiB reads via
+    Linux native AIO when available, with blocking reads as a fallback.
   - TCP: single-threaded listen/accept loop, one session per connection.
     Port comes from `-p`/`--port`, `ADBD_PORT` or `ADB_TCP_PORT`.
 - **Authentication** (enabled by setting `ADB_SECURE` to a non-zero value):
@@ -47,9 +49,11 @@ binary of roughly 17 KB stripped (aarch64, nolibc build).
 
 Internals worth knowing: a single-threaded `poll()` loop serves all streams;
 exited shell children are reaped non-blocking via pidfd (no daemon freezes
-while a command lingers); large payload writes are chunked per the USB bulk
-size; unauthenticated connections cannot open any service - `exec:`,
-`sync:` and everything else sit behind the same gate as `shell:`.
+while a command lingers). USB writes use up to 256 KiB per request, falling
+back to 16 KiB if the endpoint rejects a large buffer. Large USB pulls
+batch up to sixteen sync DATA records per ADB packet for regular files.
+The output buffer grows in powers of two up to 1 MiB for these transfers.
+The existing authentication gate for `shell:` also applies to `exec:` and `sync:`.
 
 ## Requirements
 

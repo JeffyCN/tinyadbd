@@ -221,6 +221,28 @@ int ta_poll(struct pollfd *fds, size_t nfds, int timeout_ms)
 #endif
 }
 
+#ifdef TINYADBD_USB_AIO
+int ta_io_setup(unsigned depth, aio_context_t *ctx)
+{
+	return (int)sys_ret(ta_syscall6(__NR_io_setup, depth, (long)ctx, 0, 0, 0, 0));
+}
+
+int ta_io_submit(aio_context_t ctx, struct iocb *cb)
+{
+	return (int)sys_ret(ta_syscall6(__NR_io_submit, ctx, 1, (long)&cb, 0, 0, 0));
+}
+
+int ta_io_wait(aio_context_t ctx, struct io_event *event)
+{
+	return (int)sys_ret(ta_syscall6(__NR_io_getevents, ctx, 1, 1, (long)event, 0, 0));
+}
+
+void ta_io_destroy(aio_context_t ctx)
+{
+	(void)ta_syscall6(__NR_io_destroy, ctx, 0, 0, 0, 0, 0);
+}
+#endif
+
 int ta_pipe(int fds[2])
 {
 	return (int)sys_ret(ta_syscall6(__NR_pipe2, (long)fds, O_CLOEXEC, 0, 0, 0, 0));
@@ -344,6 +366,10 @@ int ta_stat_at(int dirfd, const char *path, struct ta_stat *out, bool follow_lin
 {
 	struct statx stx;
 	int flags = follow_links ? 0 : AT_SYMLINK_NOFOLLOW;
+	if (!path) {
+		flags = AT_EMPTY_PATH;
+		path = "";
+	}
 	memset(&stx, 0, sizeof(stx));
 	if (sys_ret(ta_syscall6(__NR_statx, dirfd, (long)path, flags,
 				STATX_BASIC_STATS, (long)&stx, 0)) < 0)

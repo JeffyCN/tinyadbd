@@ -13,6 +13,8 @@
 #define MAX_PACKET_SIZE_HS 512
 #define MAX_PACKET_SIZE_SS 1024
 #define USB_FFS_BULK_SIZE  16384
+#define USB_RX_DEPTH       16
+#define USB_TX_SIZE        (256U * 1024U)
 
 #ifdef __riscv
 #define ADB_SS_MAX_BURST 2
@@ -178,6 +180,81 @@ int transport_usb_init(struct adb_transport *t)
 	return 0;
 }
 
+#ifdef TINYADBD_USB_AIO
+/*
+ * Keep OUT requests in flight while the reader copies completed bytes to
+ * the pipe. Keep the original request size: an exact multiple of 16 KiB
+ * must not require an extra short packet to wake a larger blocking read.
+ * Only the reader child owns this context. On disconnect it exits, so no
+ * request or buffer can be shared with a subsequent connection.
+ */
+static void usb_queue_reads(int ep, int pipe_fd)
+{
+	struct iocb cb[USB_RX_DEPTH] = {0};
+	int ready[USB_RX_DEPTH];
+	aio_context_t ctx = 0;
+	unsigned head = 0, count = 0;
+	bool drain = false;
+	const size_t bytes = USB_RX_DEPTH * USB_FFS_BULK_SIZE;
+	uint8_t *buf = ta_alloc(bytes);
+	if (!buf)
+		return;
+	if (ta_io_setup(USB_RX_DEPTH, &ctx) < 0) {
+		ta_free(buf, bytes);
+		return;
+	}
+
+	for (;;) {
+		while (!drain && count < USB_RX_DEPTH) {
+			unsigned i = (head + count) % USB_RX_DEPTH;
+			cb[i].aio_data = i;
+			cb[i].aio_lio_opcode = IOCB_CMD_PREAD;
+			cb[i].aio_fildes = ep;
+			cb[i].aio_buf = (uintptr_t)(buf + i * USB_FFS_BULK_SIZE);
+			cb[i].aio_nbytes = USB_FFS_BULK_SIZE;
+			ready[i] = -1;
+			int rc = ta_io_submit(ctx, &cb[i]);
+			if (rc != 1) {
+				if (rc < 0 && ta_errno() == EINTR)
+					continue;
+				break;
+			}
+			count++;
+		}
+		/* Fall back only when no submitted read can consume more bytes. */
+		if (!count)
+			break;
+
+		/* FunctionFS completions can reach userspace out of order. */
+		while (ready[head] < 0) {
+			struct io_event ev;
+			int rc = ta_io_wait(ctx, &ev);
+			if (rc != 1) {
+				if (!rc || ta_errno() == EINTR)
+					continue;
+				ta_exit(1);
+			}
+			/* A backend may reject AIO at completion rather than submit. */
+			if (ev.res == -EINVAL || ev.res == -EOPNOTSUPP || ev.res == -ENOSYS) {
+				drain = true;
+				ev.res = 0;
+			}
+			if (ev.data >= USB_RX_DEPTH || ev.res < 0 || ev.res > USB_FFS_BULK_SIZE)
+				ta_exit(1);
+			ready[ev.data] = (int)ev.res;
+		}
+		if (ready[head] && ta_write_all(pipe_fd, buf + head * USB_FFS_BULK_SIZE,
+					       (size_t)ready[head]) < 0)
+			ta_exit(1);
+		head = (head + 1) % USB_RX_DEPTH;
+		count--;
+	}
+
+	ta_io_destroy(ctx);
+	ta_free(buf, bytes);
+}
+#endif
+
 int transport_usb_wait_conn(struct adb_transport *t)
 {
 	for (;;) {
@@ -232,6 +309,9 @@ int transport_usb_wait_conn(struct adb_transport *t)
 			ta_close(pfd[0]);
 			ta_close(t->ep0);
 			ta_close(t->ep2);
+#ifdef TINYADBD_USB_AIO
+			usb_queue_reads(t->ep1, pfd[1]);
+#endif
 			uint8_t *buf = (uint8_t *)ta_alloc(USB_FFS_BULK_SIZE);
 			if (!buf)
 				ta_exit(1);
@@ -292,12 +372,26 @@ int transport_write_pkt(struct adb_transport *t, const struct adb_msg *hdr,
 	const uint8_t *p = (const uint8_t *)payload;
 	size_t rem = hdr->data_length;
 	if (t->is_usb) {
+		size_t limit = USB_TX_SIZE;
 		while (rem > 0) {
-			size_t chunk = rem > USB_FFS_BULK_SIZE ? USB_FFS_BULK_SIZE : rem;
-			if (ta_write_all(t->tx_fd, p, chunk) < 0)
+			size_t chunk = rem > limit ? limit : rem;
+			ssize_t n = ta_write(t->tx_fd, p, chunk);
+			if (n < 0) {
+				if (ta_errno() == EINTR)
+					continue;
+				/* Some controllers cannot allocate a large request. */
+				if (chunk > USB_FFS_BULK_SIZE &&
+				    (ta_errno() == ENOMEM || ta_errno() == EINVAL ||
+				     ta_errno() == EMSGSIZE)) {
+					limit = USB_FFS_BULK_SIZE;
+					continue;
+				}
 				return -1;
-			p += chunk;
-			rem -= chunk;
+			}
+			if (!n)
+				return -1;
+			p += n;
+			rem -= (size_t)n;
 		}
 		return 0;
 	}

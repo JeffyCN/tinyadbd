@@ -47,6 +47,16 @@ static int daemon_send_pkt(struct adb_daemon *d, uint32_t cmd,
 	return 0;
 }
 
+bool daemon_is_usb(const struct adb_daemon *d)
+{
+	return d->tr.is_usb;
+}
+
+static uint32_t payload_limit(const struct adb_daemon *d)
+{
+	return d->tr.is_usb ? MAX_PAYLOAD : TCP_MAX_PAYLOAD;
+}
+
 uint32_t daemon_max_payload(const struct adb_daemon *d)
 {
 	return d->max_payload;
@@ -243,8 +253,8 @@ static void handle_packet(struct adb_daemon *d, const struct adb_msg *hdr,
 		d->max_payload = hdr->arg1;
 		if (d->max_payload < 4096)
 			d->max_payload = 4096;
-		if (d->max_payload > MAX_PAYLOAD)
-			d->max_payload = MAX_PAYLOAD;
+		if (d->max_payload > payload_limit(d))
+			d->max_payload = payload_limit(d);
 #if defined(TINYADBD_AUTH_PASSWORD) || defined(TINYADBD_AUTH_RSA)
 		d->auth_required = auth_is_required();
 		d->authed = !d->auth_required;
@@ -343,7 +353,7 @@ static void run_session(struct adb_daemon *d)
 {
 	d->conn_dead = false;
 	d->peer_version = A_VERSION_SKIP_CHECKSUM;
-	d->max_payload = MAX_PAYLOAD;
+	d->max_payload = payload_limit(d);
 
 	while (!d->conn_dead) {
 		struct pollfd pfds[1 + MAX_STREAMS * 2];
@@ -407,7 +417,7 @@ static void run_session(struct adb_daemon *d)
 			struct adb_msg hdr;
 			if (ta_read_all(d->tr.rx_fd, &hdr, sizeof(hdr)) < 0)
 				break;
-			if (hdr.data_length > MAX_PAYLOAD)
+			if (hdr.data_length > payload_limit(d))
 				break;
 			if (hdr.data_length > 0 &&
 			    ta_read_all(d->tr.rx_fd, d->rx_buf, hdr.data_length) < 0)
@@ -481,14 +491,20 @@ int main(int argc, char **argv)
 
 	struct adb_daemon d;
 	memset(&d, 0, sizeof(d));
-	d.rx_buf = (uint8_t *)ta_alloc(MAX_PAYLOAD);
-	if (!d.rx_buf)
-		return 1;
-
 #ifdef TINYADBD_TCP
 	if (tcp_port > 0) {
 		if (transport_tcp_init(&d.tr, tcp_port) < 0)
 			return 1;
+	} else
+#endif
+		transport_usb_init(&d.tr);
+
+	d.rx_buf = (uint8_t *)ta_alloc(payload_limit(&d));
+	if (!d.rx_buf)
+		return 1;
+
+#ifdef TINYADBD_TCP
+	if (!d.tr.is_usb) {
 		for (;;) {
 			if (transport_tcp_wait_conn(&d.tr) == 0) {
 				run_session(&d);
@@ -498,7 +514,6 @@ int main(int argc, char **argv)
 	}
 #endif
 
-	transport_usb_init(&d.tr);
 	for (;;) {
 		if (transport_usb_wait_conn(&d.tr) == 0) {
 			run_session(&d);

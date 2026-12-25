@@ -4,6 +4,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <asm/unistd.h>
+
+#if defined(__NR_io_setup) && defined(__NR_io_submit) && defined(__NR_io_getevents) && defined(__NR_io_destroy)
+#include <linux/aio_abi.h>
+#define TINYADBD_USB_AIO 1
+#endif
 
 #ifdef TINYADBD_NOLIBC
 
@@ -24,6 +30,9 @@ typedef uint32_t mode_t;
 
 #ifndef AT_FDCWD
 #define AT_FDCWD (-100)
+#endif
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
 #endif
 #ifndef AT_SYMLINK_NOFOLLOW
 #define AT_SYMLINK_NOFOLLOW 0x100
@@ -250,6 +259,12 @@ ssize_t ta_read(int fd, void *buf, size_t len);
 ssize_t ta_write(int fd, const void *buf, size_t len);
 int ta_poll(struct pollfd *fds, size_t nfds, int timeout_ms);
 int ta_pipe(int fds[2]);
+#ifdef TINYADBD_USB_AIO
+int ta_io_setup(unsigned depth, aio_context_t *ctx);
+int ta_io_submit(aio_context_t ctx, struct iocb *cb);
+int ta_io_wait(aio_context_t ctx, struct io_event *event);
+void ta_io_destroy(aio_context_t ctx);
+#endif
 int ta_dup2(int oldfd, int newfd);
 int ta_ioctl(int fd, unsigned long req, void *arg);
 int ta_set_nonblock(int fd);
@@ -267,6 +282,7 @@ int ta_fchmod(int fd, mode_t mode);
 int ta_utime_sec(const char *path, int64_t mtime_sec);
 int ta_symlink(const char *target, const char *linkpath);
 int ta_stat(const char *path, struct ta_stat *out, bool follow_links);
+/* A NULL path requests metadata for the open descriptor itself. */
 int ta_stat_at(int dirfd, const char *path, struct ta_stat *out, bool follow_links);
 int ta_list_dir(const char *path, ta_dirent_cb cb, void *ctx);
 #ifdef TINYADBD_TCP
@@ -287,6 +303,24 @@ static inline int ta_close(int fd) { return close(fd); }
 static inline ssize_t ta_read(int fd, void *buf, size_t len) { return read(fd, buf, len); }
 static inline ssize_t ta_write(int fd, const void *buf, size_t len) { return write(fd, buf, len); }
 static inline int ta_poll(struct pollfd *fds, size_t nfds, int timeout_ms) { return poll(fds, (nfds_t)nfds, timeout_ms); }
+#ifdef TINYADBD_USB_AIO
+static inline int ta_io_setup(unsigned depth, aio_context_t *ctx)
+{
+	return syscall(__NR_io_setup, depth, ctx);
+}
+static inline int ta_io_submit(aio_context_t ctx, struct iocb *cb)
+{
+	return syscall(__NR_io_submit, ctx, 1L, &cb);
+}
+static inline int ta_io_wait(aio_context_t ctx, struct io_event *event)
+{
+	return syscall(__NR_io_getevents, ctx, 1L, 1L, event, NULL);
+}
+static inline void ta_io_destroy(aio_context_t ctx)
+{
+	(void)syscall(__NR_io_destroy, ctx);
+}
+#endif
 static inline int ta_pipe(int fds[2]) { return pipe2(fds, O_CLOEXEC); }
 static inline int ta_dup2(int oldfd, int newfd) { return dup2(oldfd, newfd); }
 static inline int ta_ioctl(int fd, unsigned long req, void *arg) { return ioctl(fd, req, arg); }
@@ -323,7 +357,8 @@ static inline int ta_symlink(const char *target, const char *linkpath) { return 
 static inline int ta_stat_at(int dirfd, const char *path, struct ta_stat *out, bool follow_links)
 {
 	struct stat st;
-	int r = fstatat(dirfd, path, &st, follow_links ? 0 : AT_SYMLINK_NOFOLLOW);
+	int r = path ? fstatat(dirfd, path, &st, follow_links ? 0 : AT_SYMLINK_NOFOLLOW)
+		     : fstat(dirfd, &st);
 	if (r < 0)
 		return -1;
 	out->dev = (uint64_t)st.st_dev;

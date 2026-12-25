@@ -18,7 +18,8 @@
 #define A_VERSION_MIN           0x01000000U
 #define A_VERSION_SKIP_CHECKSUM 0x01000001U
 
-#define MAX_PAYLOAD (256U * 1024U)
+#define MAX_PAYLOAD (1024U * 1024U)
+#define TCP_MAX_PAYLOAD (256U * 1024U)
 #define MAX_STREAMS 32
 
 struct __attribute__((packed)) adb_msg {
@@ -176,6 +177,7 @@ struct sync_state {
 	size_t out_len;
 	size_t out_off;
 	bool close_after_flush;
+	uint32_t recv_batch;
 };
 
 struct adb_stream {
@@ -191,6 +193,7 @@ struct adb_stream {
 };
 
 /* Daemon callbacks invoked by service handlers */
+bool daemon_is_usb(const struct adb_daemon *d);
 uint32_t daemon_max_payload(const struct adb_daemon *d);
 ssize_t daemon_send_wrte(struct adb_daemon *d, struct adb_stream *s,
 			const void *data, size_t len);

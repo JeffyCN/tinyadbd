@@ -159,7 +159,7 @@ static void sync_pump_out(struct adb_daemon *d, struct adb_stream *s)
 	}
 
 	if (sy->phase == SYNC_RECV_STREAM && sy->fd >= 0) {
-		if (sync_out_reserve(sy, sizeof(struct sync_data_hdr) + SYNC_DATA_MAX) < 0) {
+		if (sync_out_reserve(sy, sy->recv_batch ? sy->recv_batch : SYNC_OUT_INIT_CAP) < 0) {
 			ta_close(sy->fd);
 			sy->fd = -1;
 			sy->phase = SYNC_IDLE;
@@ -167,33 +167,39 @@ static void sync_pump_out(struct adb_daemon *d, struct adb_stream *s)
 			sync_pump_out(d, s);
 			return;
 		}
-		uint8_t *payload = sy->out_buf + sizeof(struct sync_data_hdr);
-		ssize_t n;
-		do {
-			n = ta_read(sy->fd, payload, SYNC_DATA_MAX);
-		} while (n < 0 && ta_errno() == EINTR);
-
-		if (n > 0) {
+		/* A 64 KiB record including its sync header keeps a full batch
+		 * aligned. One ADB WRTE and OKAY cover the entire batch. */
+		const size_t chunk = sy->recv_batch
+			? SYNC_DATA_MAX - sizeof(struct sync_data_hdr)
+			: SYNC_DATA_MAX;
+		for (;;) {
 			struct sync_data_hdr h;
+			uint8_t *dst = sy->out_buf + sy->out_len;
+			ssize_t n;
+			do {
+				n = ta_read(sy->fd, dst + sizeof(h), chunk);
+			} while (n < 0 && ta_errno() == EINTR);
+
+			if (n <= 0) {
+				ta_close(sy->fd);
+				sy->fd = -1;
+				sy->phase = SYNC_IDLE;
+				if (n == 0) {
+					h.id = ID_DONE;
+					h.size = 0;
+					(void)sync_out_append(sy, &h, sizeof(h));
+				} else {
+					sync_send_fail(sy, "read failed");
+				}
+				break;
+			}
 			h.id = ID_DATA;
 			h.size = (uint32_t)n;
-			memcpy(sy->out_buf, &h, sizeof(h));
-			sy->out_off = 0;
-			sy->out_len = sizeof(h) + (size_t)n;
-			sync_pump_out(d, s);
-			return;
-		}
-
-		ta_close(sy->fd);
-		sy->fd = -1;
-		sy->phase = SYNC_IDLE;
-		if (n == 0) {
-			struct sync_data_hdr h;
-			h.id = ID_DONE;
-			h.size = 0;
-			(void)sync_out_append(sy, &h, sizeof(h));
-		} else {
-			sync_send_fail(sy, "read failed");
+			memcpy(dst, &h, sizeof(h));
+			sy->out_len += sizeof(h) + (size_t)n;
+			if (!sy->recv_batch || (size_t)n < chunk ||
+			    sy->out_len >= sy->recv_batch)
+				break;
 		}
 		sync_pump_out(d, s);
 		return;
@@ -266,6 +272,18 @@ static void sync_exec_path_req(struct adb_daemon *d, struct adb_stream *s)
 			sync_send_fail(sy, "open failed");
 			sy->phase = SYNC_IDLE;
 		} else {
+			struct ta_stat st;
+			/* Never read ahead on streams. Grow only for larger files,
+			 * respecting the negotiated limit and the allocator's size classes. */
+			sy->recv_batch = 0;
+			if (daemon_is_usb(d) && daemon_max_payload(d) >= SYNC_OUT_INIT_CAP &&
+			    ta_stat_at(sy->fd, NULL, &st, true) == 0 &&
+			    S_ISREG(st.mode) && st.size > SYNC_DATA_MAX) {
+				sy->recv_batch = SYNC_OUT_INIT_CAP;
+				while (sy->recv_batch < st.size &&
+				       sy->recv_batch <= daemon_max_payload(d) / 2)
+					sy->recv_batch *= 2;
+			}
 			sy->phase = SYNC_RECV_STREAM;
 		}
 	} else if (sy->req_id == ID_SEND_V1) {
