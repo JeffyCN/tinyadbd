@@ -451,9 +451,9 @@ int main(int argc, char **argv)
 		if (ta_strcmp(argv[i], "--version") == 0 || ta_strcmp(argv[i], "-v") == 0) {
 			static const char ver[] =
 #ifdef TINYADBD_NOLIBC
-				"tinyadbd 1.0.0 (nolibc"
+				"tinyadbd 1.1.0 (nolibc"
 #else
-				"tinyadbd 1.0.0 (libc"
+				"tinyadbd 1.1.0 (libc"
 #endif
 #ifdef TINYADBD_TCP
 				",tcp"

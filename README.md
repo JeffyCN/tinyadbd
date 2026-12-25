@@ -8,7 +8,7 @@ public-key and optional password authentication - with no AOSP code, no
 OpenSSL, and (in the default build) no libc at all.
 
 The whole daemon builds from ten small C/H files into a single standalone
-binary of roughly 17 KB stripped (aarch64, nolibc build).
+binary of roughly 19 KB stripped (aarch64, nolibc build).
 
 ## Features
 
